@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Brightspace All Grades",
+  "version": "1.0.0",
+  "description": "One page with all your Brightspace courses and current grades.",
+  "action": { "default_title": "Show all grades" },
+  "background": { "service_worker": "background.js" },
+  "host_permissions": [
+    "https://*.brightspace.com/*",
+    "https://*.desire2learn.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.brightspace.com/d2l/*",
+        "https://*.desire2learn.com/d2l/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
