@@ -1,4 +1,4 @@
-// Brightspace All Grades
+// Gradebook+ – Course Dashboard for Brightspace
 // Runs on Brightspace pages while you're logged in. It calls Brightspace's own
 // API with your existing session (same origin, read-only GET requests) and
 // shows every course and its current grade in one panel.
@@ -269,7 +269,7 @@
   }
 
   function renderFab() {
-    root.innerHTML = `<style>${CSS}</style><button class="fab" title="Show all course grades">All grades</button>`;
+    root.innerHTML = `<style>${CSS}</style><button class="fab" title="Open Gradebook+">Gradebook+</button>`;
     root.querySelector(".fab").onclick = open;
   }
 
@@ -359,9 +359,9 @@
     root.innerHTML = `
       <style>${CSS}</style>
       <div class="backdrop">
-        <div class="panel" role="dialog" aria-label="All grades">
+        <div class="panel" role="dialog" aria-label="Gradebook+">
           <header>
-            <h1>All grades</h1>
+            <h1>Gradebook+</h1>
             <span class="meta">${loadedAt ? "Updated " + loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}</span>
             <button data-act="refresh">Refresh</button>
             <button class="x" data-act="close" aria-label="Close">×</button>

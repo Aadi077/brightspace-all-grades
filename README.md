@@ -1,6 +1,6 @@
-# Brightspace All Grades
+# Gradebook+ – Course Dashboard for Brightspace
 
-A Chrome extension that shows all your Brightspace courses and current grades on one page.
+A Chrome extension that shows all your Brightspace grades and upcoming assignments on one page.
 
 ## Install
 
@@ -11,7 +11,7 @@ A Chrome extension that shows all your Brightspace courses and current grades on
 
 ## Use
 
-- Log in to Brightspace. You'll see an **All grades** button in the bottom-right corner. You can also click the extension's toolbar icon.
+- Log in to Brightspace. You'll see a **Gradebook+** button in the bottom-right corner. You can also click the extension's toolbar icon.
 - Click a course to see each grade item. Click the course name to open its Grades page.
 - **Hide** removes junk courses like orientation or training shells. **Show past courses** brings back old semesters.
 - Switch to the **Assignments** tab to see every assignment and quiz from your current courses, sorted by due date. Items due in the next two days are highlighted, graded ones show their grade, and **Show past due** brings back work whose due date has passed. Click an item to open it.

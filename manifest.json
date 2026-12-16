@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Brightspace All Grades",
+  "name": "Gradebook+ – Course Dashboard for Brightspace",
   "version": "1.1.0",
-  "description": "One page with all your Brightspace courses and current grades.",
-  "action": { "default_title": "Show all grades" },
+  "description": "All your Brightspace grades and upcoming assignments on one page.",
+  "action": { "default_title": "Open Gradebook+" },
   "background": { "service_worker": "background.js" },
   "host_permissions": [
     "https://*.brightspace.com/*",
