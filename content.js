@@ -77,6 +77,51 @@
     return { finalGrade, items: items || [] };
   }
 
+  // Assignments (dropbox folders) and quizzes for one course, as one flat list.
+  async function getCourseWork(orgUnitId) {
+    const { le } = await getVersions();
+    const [folders, quizzes] = await Promise.all([
+      api(`/d2l/api/le/${le}/${orgUnitId}/dropbox/folders/`).catch(() => null),
+      getQuizzes(le, orgUnitId).catch(() => []),
+    ]);
+    const work = [];
+    for (const f of folders || []) {
+      if (f.IsHidden) continue;
+      work.push({
+        kind: "Assignment",
+        name: f.Name,
+        due: f.DueDate || f.Availability?.EndDate || null,
+        gradeItemId: f.GradeItemId ?? null,
+        url: `/d2l/lms/dropbox/user/folder_submit_files.d2l?ou=${orgUnitId}&db=${f.Id}`,
+      });
+    }
+    for (const q of quizzes) {
+      if (q.IsActive === false) continue;
+      work.push({
+        kind: "Quiz",
+        name: q.Name,
+        due: q.DueDate || q.EndDate || null,
+        gradeItemId: q.GradeItemId ?? null,
+        url: `/d2l/lms/quizzing/user/quiz_summary.d2l?ou=${orgUnitId}&qi=${q.QuizId}`,
+      });
+    }
+    return work;
+  }
+
+  // The quizzes route is paged: { Objects: [...], Next: "url" | null }.
+  async function getQuizzes(le, orgUnitId) {
+    const all = [];
+    let path = `/d2l/api/le/${le}/${orgUnitId}/quizzes/`;
+    for (let page = 0; path && page < 10; page++) {
+      const data = await api(path);
+      if (!data) break;
+      all.push(...(Array.isArray(data) ? data : data.Objects || []));
+      const next = Array.isArray(data) ? null : data.Next;
+      path = next ? new URL(next, location.origin).pathname + new URL(next, location.origin).search : null;
+    }
+    return all;
+  }
+
   // ---------- grade math ----------
   const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
 
@@ -139,7 +184,11 @@
   }
 
   // ---------- UI ----------
+  const TAB_KEY = "allGrades.tab";
+  const SHOW_DONE_KEY = "allGrades.showPastWork";
   let host, root, state = { loading: false, courses: [], error: null, loadedAt: null };
+  let tab = loadJSON(TAB_KEY, "grades"); // "grades" | "work"
+  let work = { loading: false, items: [], error: null, loadedAt: null };
 
   const CSS = `
     :host { all: initial; }
@@ -187,6 +236,20 @@
     .fab { position: fixed; right: 20px; bottom: 20px; z-index: 2147483645; border-radius: 999px; padding: 10px 16px; background: #1d2330; color: #fff; border: none; font-size: 13px; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,.25); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     .fab:hover { background: #2d3546; }
     footer { padding: 10px 22px 16px; font-size: 11px; color: #9ca3af; }
+    .tabs { display: flex; gap: 4px; padding: 0 22px; border-bottom: 1px solid #e7e9ee; }
+    .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 10px 12px; color: #6b7280; font-weight: 600; background: none; }
+    .tabs button:hover { color: #1d2330; background: none; }
+    .tabs button.on { color: #1d2330; border-bottom-color: #3b82f6; }
+    .section { padding: 14px 22px 4px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; }
+    .section.overdue { color: #b91c1c; }
+    .work { display: flex; align-items: center; gap: 14px; padding: 10px 22px; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+    .work:hover { background: #fafbfc; }
+    .when { width: 128px; flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .when b { display: block; font-size: 13px; }
+    .when span { font-size: 11px; color: #6b7280; }
+    .work .name a { font-size: 14px; }
+    .kind { font-size: 11px; color: #6b7280; border: 1px solid #e5e7eb; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+    .soon { color: #b45309; } .late { color: #b91c1c; }
   `;
 
   function band(pct) {
@@ -214,7 +277,8 @@
   function open() {
     isOpen = true;
     render();
-    if (!state.loadedAt && !state.loading) load();
+    if (tab === "work") { if (!work.loadedAt && !work.loading) loadWork(); }
+    else if (!state.loadedAt && !state.loading) load();
   }
   function close() {
     isOpen = false;
@@ -223,7 +287,20 @@
   }
   function toggle() { isOpen ? close() : open(); }
 
-  async function load() {
+  function setTab(t) {
+    tab = t;
+    saveJSON(TAB_KEY, t);
+    open();
+  }
+
+  // One grades load at a time; the assignments tab waits on it for the course list.
+  let gradesPromise = null;
+  function load() {
+    gradesPromise ||= loadGrades().finally(() => { gradesPromise = null; });
+    return gradesPromise;
+  }
+
+  async function loadGrades() {
     state = { ...state, loading: true, error: null };
     render();
     try {
@@ -243,8 +320,73 @@
     render();
   }
 
+  async function loadWork() {
+    work = { ...work, loading: true, error: null };
+    render();
+    try {
+      if (!state.loadedAt) await load();
+      if (state.error) throw new Error(state.error);
+      const hidden = new Set(loadJSON(HIDDEN_KEY, []));
+      const courses = state.courses.filter((c) => isCurrent(c.e) && !hidden.has(c.e.OrgUnit.Id));
+      const lists = await pool(courses, 4, async (c) => {
+        const items = await getCourseWork(c.e.OrgUnit.Id);
+        return items.map((w) => ({ ...w, course: c.e.OrgUnit, grade: gradeFor(c.g.items, w.gradeItemId) }));
+      });
+      work.items = lists.filter(Array.isArray).flat();
+      work.loadedAt = new Date();
+    } catch (err) {
+      work.error = err.message || String(err);
+    }
+    work.loading = false;
+    render();
+  }
+
+  // The released grade for a work item, matched through its grade item id.
+  function gradeFor(items, gradeItemId) {
+    if (gradeItemId === null || gradeItemId === undefined) return null;
+    const it = items.find((g) => String(g.GradeObjectIdentifier) === String(gradeItemId));
+    if (!it) return null;
+    const p = pctOf(it.PointsNumerator, it.PointsDenominator);
+    const shown = it.DisplayedGrade?.trim() || (p !== null ? `${p.toFixed(1)}%` : "");
+    return shown ? { shown, pct: p } : null;
+  }
+
   function render() {
     if (!isOpen) return;
+    const view = tab === "work" ? workView() : gradesView();
+    const loadedAt = tab === "work" ? work.loadedAt : state.loadedAt;
+
+    root.innerHTML = `
+      <style>${CSS}</style>
+      <div class="backdrop">
+        <div class="panel" role="dialog" aria-label="All grades">
+          <header>
+            <h1>All grades</h1>
+            <span class="meta">${loadedAt ? "Updated " + loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}</span>
+            <button data-act="refresh">Refresh</button>
+            <button class="x" data-act="close" aria-label="Close">×</button>
+          </header>
+          <nav class="tabs" role="tablist">
+            <button role="tab" data-tab="grades" class="${tab === "grades" ? "on" : ""}">Grades</button>
+            <button role="tab" data-tab="work" class="${tab === "work" ? "on" : ""}">Assignments</button>
+          </nav>
+          <div class="toolbar">${view.toolbar}</div>
+          <div class="list">${view.body}</div>
+          <footer>${view.footer}</footer>
+        </div>
+      </div>`;
+
+    root.querySelector('[data-act="close"]').onclick = close;
+    root.querySelector('[data-act="refresh"]').onclick = () => {
+      if (tab === "work") { work.loadedAt = null; state.loadedAt = null; loadWork(); }
+      else { state.loadedAt = null; work.loadedAt = null; load(); }
+    };
+    root.querySelectorAll("[data-tab]").forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
+    root.querySelector(".backdrop").onclick = (ev) => { if (ev.target.classList.contains("backdrop")) close(); };
+    view.wire();
+  }
+
+  function gradesView() {
     const hidden = new Set(loadJSON(HIDDEN_KEY, []));
     const showPast = loadJSON(SHOW_PAST_KEY, false);
 
@@ -264,47 +406,111 @@
       body = visible.map(courseHTML).join("");
     }
 
-    root.innerHTML = `
-      <style>${CSS}</style>
-      <div class="backdrop">
-        <div class="panel" role="dialog" aria-label="All grades">
-          <header>
-            <h1>All grades</h1>
-            <span class="meta">${state.loadedAt ? "Updated " + state.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}</span>
-            <button data-act="refresh">Refresh</button>
-            <button class="x" data-act="close" aria-label="Close">×</button>
-          </header>
-          <div class="toolbar">
-            <label><input type="checkbox" data-act="past" ${showPast ? "checked" : ""}> Show past courses</label>
-            ${hiddenCount ? `<button data-act="unhide">Unhide all (${hiddenCount})</button>` : ""}
-            <span class="avg">${avg !== null ? `Average: ${avg.toFixed(1)}%` : ""}</span>
-          </div>
-          <div class="list">${body}</div>
-          <footer>"Estimate" means the instructor hasn't released a final grade, so it's calculated from the items graded so far. Your official grade is on each course's Grades page.</footer>
-        </div>
-      </div>`;
+    return {
+      toolbar: `
+        <label><input type="checkbox" data-act="past" ${showPast ? "checked" : ""}> Show past courses</label>
+        ${hiddenCount ? `<button data-act="unhide">Unhide all (${hiddenCount})</button>` : ""}
+        <span class="avg">${avg !== null ? `Average: ${avg.toFixed(1)}%` : ""}</span>`,
+      body,
+      footer: `"Estimate" means the instructor hasn't released a final grade, so it's calculated from the items graded so far. Your official grade is on each course's Grades page.`,
+      wire() {
+        const $ = (sel) => root.querySelectorAll(sel);
+        root.querySelector('[data-act="past"]').onchange = (ev) => { saveJSON(SHOW_PAST_KEY, ev.target.checked); render(); };
+        const unhide = root.querySelector('[data-act="unhide"]');
+        if (unhide) unhide.onclick = () => { saveJSON(HIDDEN_KEY, []); work.loadedAt = null; render(); };
+        $(".row").forEach((row) => {
+          row.onclick = (ev) => {
+            if (ev.target.closest("a, button")) return;
+            row.parentElement.classList.toggle("open");
+          };
+        });
+        $(".hide-btn").forEach((b) => {
+          b.onclick = () => {
+            const set = new Set(loadJSON(HIDDEN_KEY, []));
+            set.add(Number(b.dataset.id));
+            saveJSON(HIDDEN_KEY, [...set]);
+            work.loadedAt = null; // the assignments list follows hidden courses
+            render();
+          };
+        });
+      },
+    };
+  }
 
-    const $ = (sel) => root.querySelectorAll(sel);
-    root.querySelector('[data-act="close"]').onclick = close;
-    root.querySelector('[data-act="refresh"]').onclick = () => { state.loadedAt = null; load(); };
-    root.querySelector('[data-act="past"]').onchange = (ev) => { saveJSON(SHOW_PAST_KEY, ev.target.checked); render(); };
-    const unhide = root.querySelector('[data-act="unhide"]');
-    if (unhide) unhide.onclick = () => { saveJSON(HIDDEN_KEY, []); render(); };
-    root.querySelector(".backdrop").onclick = (ev) => { if (ev.target.classList.contains("backdrop")) close(); };
-    $(".row").forEach((row) => {
-      row.onclick = (ev) => {
-        if (ev.target.closest("a, button")) return;
-        row.parentElement.classList.toggle("open");
-      };
-    });
-    $(".hide-btn").forEach((b) => {
-      b.onclick = () => {
-        const set = new Set(loadJSON(HIDDEN_KEY, []));
-        set.add(Number(b.dataset.id));
-        saveJSON(HIDDEN_KEY, [...set]);
-        render();
-      };
-    });
+  // ---------- assignments tab ----------
+  const DAY = 86400000;
+  const startOfDay = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+  function relDay(t) {
+    const days = Math.round((startOfDay(t) - startOfDay(Date.now())) / DAY);
+    if (days === 0) return "Today";
+    if (days === 1) return "Tomorrow";
+    if (days === -1) return "Yesterday";
+    return days > 0 ? `In ${days} days` : `${-days} days ago`;
+  }
+
+  function workView() {
+    const showPast = loadJSON(SHOW_DONE_KEY, false);
+    const now = Date.now();
+    const dated = work.items.filter((w) => w.due && !isNaN(Date.parse(w.due)))
+      .map((w) => ({ ...w, t: Date.parse(w.due) }))
+      .sort((a, b) => a.t - b.t || a.name.localeCompare(b.name));
+    const past = dated.filter((w) => w.t < now);
+    const upcoming = dated.filter((w) => w.t >= now);
+    const undated = work.items.filter((w) => !w.due || isNaN(Date.parse(w.due)))
+      .sort((a, b) => a.course.Name.localeCompare(b.course.Name) || a.name.localeCompare(b.name));
+    const thisWeek = upcoming.filter((w) => w.t < now + 7 * DAY).length;
+
+    let body;
+    if (work.loading) {
+      body = `<div class="msg"><div class="spinner"></div>Loading assignments and quizzes from your courses…</div>`;
+    } else if (work.error) {
+      body = `<div class="msg err">${esc(work.error)}</div>`;
+    } else if (!work.items.length) {
+      body = `<div class="msg">No assignments or quizzes found in your current courses.</div>`;
+    } else {
+      const section = (title, list, cls = "") =>
+        list.length ? `<div class="section ${cls}">${esc(title)} (${list.length})</div>${list.map(workHTML).join("")}` : "";
+      body = (showPast ? section("Past due", past) : "")
+        + section("Upcoming", upcoming)
+        + section("No due date", undated);
+      if (!body) body = `<div class="msg">Nothing upcoming. Tick "Show past due" to see older work.</div>`;
+    }
+
+    return {
+      toolbar: `
+        <label><input type="checkbox" data-act="past-work" ${showPast ? "checked" : ""}> Show past due${past.length ? ` (${past.length})` : ""}</label>
+        <span class="avg">${work.loadedAt ? `${thisWeek} due in the next 7 days` : ""}</span>`,
+      body,
+      footer: `Assignments and quizzes from your current, unhidden courses, sorted by due date. Brightspace doesn't share submission status here, so check each item to see whether you've turned it in.`,
+      wire() {
+        root.querySelector('[data-act="past-work"]').onchange = (ev) => { saveJSON(SHOW_DONE_KEY, ev.target.checked); render(); };
+      },
+    };
+  }
+
+  function workHTML(w) {
+    let when = `<b class="muted">—</b>`;
+    if (w.t) {
+      const d = new Date(w.t);
+      const late = w.t < Date.now();
+      const soon = !late && w.t < Date.now() + 2 * DAY;
+      when = `<b class="${late && !w.grade ? "late" : soon ? "soon" : ""}">${esc(d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }))}</b>
+        <span>${esc(d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))} · ${esc(relDay(w.t))}</span>`;
+    }
+    const grade = w.grade
+      ? `<span class="${w.grade.pct !== null ? "g-" + band(w.grade.pct) : ""}" style="font-weight:600;font-variant-numeric:tabular-nums">${esc(w.grade.shown)}</span>`
+      : "";
+    return `
+      <div class="work">
+        <div class="when">${when}</div>
+        <div class="name">
+          <a href="${esc(w.url)}">${esc(w.name)}</a>
+          <div class="sub">${esc(w.course.Code || w.course.Name)}</div>
+        </div>
+        ${grade}
+        <span class="kind">${esc(w.kind)}</span>
+      </div>`;
   }
 
   function courseHTML({ e, g, summary }) {
